@@ -131,6 +131,8 @@ let world,running=false,keys={},yaw=0,notice=0
 // Online (added for Edgegap): me is my server id; solo play keeps Astra's id 0.
 let online=false,net=null,me=0
 // Between online races the server's world can have no boats yet: the camera then looks at the lake centre.
+// Online, names come from other players and the board uses innerHTML: escape them.
+const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';')
 const mine=()=>player(world,me)||world.players[0]||{x:0,z:0,angle:0}
 function reset(){
  world=createWorld()
@@ -141,7 +143,7 @@ function reset(){
 function hud(){
  const t=Math.ceil(world.time)
  $('#clock').textContent='0'+Math.floor(t/60)+':'+String(t%60).padStart(2,'0')
- $('#board').innerHTML=[...world.players].sort((a,b)=>b.score-a.score).map(p=>'<div style="color:'+colors[p.slot]+'"><i></i>'+p.name+(online&&p.id===me?' (you)':'')+'<b>'+p.score+'</b></div>').join('')
+ $('#board').innerHTML=[...world.players].sort((a,b)=>b.score-a.score).map(p=>'<div style="color:'+colors[p.slot]+'"><i></i>'+esc(p.name)+(online&&p.id===me?' (you)':'')+'<b>'+p.score+'</b></div>').join('')
 }
 function tick(){
  setInput(world,0,{up:keys.KeyW||keys.ArrowUp,down:keys.KeyS||keys.ArrowDown,left:keys.KeyA||keys.ArrowLeft,right:keys.KeyD||keys.ArrowRight})

@@ -1,5 +1,5 @@
 // Small helpers for the server. From the edgegap-threejs skill (assets/server/util.js), trimmed to
-// what Star Snatch uses.
+// what this game uses.
 
 /** Players sorted by score, the shape Room.finish() expects in result.ranking. */
 export function ranking(room) {

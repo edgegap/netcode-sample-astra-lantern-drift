@@ -1,5 +1,7 @@
 # How to make a multiplayer game with OpenAI Astra
 
+![Two browser clients racing in the same Lantern Drift match](docs/images/card.jpg)
+
 A worked example you can follow step by step: **OpenAI Astra** (GPT-6.3 Astra in ChatGPT) writes a
 single-player 3D browser game as one HTML file that plays right in ChatGPT, then **Edgegap** takes
 it online with one authoritative server per race, plus a matchmaker if you want a Find match button.
@@ -36,9 +38,9 @@ server for about two minutes.
 - A ChatGPT account with GPT-6.3 Astra in the model picker. Astra is offered in **Work** mode (the
   Chat/Work switch at the top of chatgpt.com); the game here was made with the effort slider on
   Light, the default.
-- An Edgegap account (app.edgegap.com). The free tier is enough: one matchmaker that stops about
+- An Edgegap account (app.edgegap.com) and an API token. The free tier is enough: one matchmaker that stops about
   3 hours after each start, one server at a time.
-- A GitHub repo. GitHub Actions builds the server image, so you don't need Docker on your computer.
+- Docker to build the image locally, or a GitHub repo: GitHub Actions can build the server image for you.
 - Node.js 22 to run the split script and the local tests.
 - Optional but recommended: an AI coding agent with the Edgegap MCP server connected
   (`https://mcp.edgegap.com/mcp`). Its `edgegap-openai-astra` skill holds the prompts, the split
@@ -48,15 +50,61 @@ server for about two minutes.
 
 | Placeholder | Where it comes from | Where it goes |
 |---|---|---|
-| `<registry-project>` | Edgegap dashboard > Container Registry (looks like `edgegap-xxxxxxxx`) | GitHub variable `EDGEGAP_REGISTRY_PROJECT` |
-| registry username / token | Container Registry > Credentials | GitHub secrets `EDGEGAP_REGISTRY_USERNAME`, `EDGEGAP_REGISTRY_TOKEN` (never in the code) |
-| `<image-tag>` | The build summary of the Server image workflow (`YYYYMMDD-HHMM`) | App version tag and name, `matchmaker/lantern-drift.json` |
-| `<server-url>` | Deployments > your deployment: `wss://<fqdn>:<external port>` | `?server=` on the page URL (step 6) |
+| `EDGEGAP_API_TOKEN` | Edgegap dashboard > Account > API tokens (the value starts with `token `) | Your shell, and the GitHub secret `EDGEGAP_API_TOKEN` for the image workflow (never in the code) |
+| `<registry-project>` | Returned by `POST /v3/container-registry` (looks like `edgegap-xxxxxxxx`) | Printed by the setup script, nothing to configure |
+| `<image-tag>` | The setup script or the Server image workflow summary (`YYYYMMDD-HHMM`) | App version tag and name, `matchmaker/lantern-drift.json` |
+| `<server-url>` | The deployment's `gameport` mapping (dashboard Deployments, or `GET /v1/deployment/<id>`): `wss://<fqdn>:<external port>` | `?server=` on the page URL (step 6) |
 | `<page-origin>` | Where you serve `client/` (`http://localhost:8080`, `https://<org>.github.io`...) | `allowed_cors_origins` in `matchmaker/lantern-drift.json` |
-| `<matchmaker-url>`, `<matchmaker-token>` | Matchmaker page > API URL and Auth Token | `client/config.js` |
+| `<matchmaker-url>`, `<matchmaker-token>` | Printed by the setup script (`/access` of the matchmaker instance) | `client/config.js` |
 
 The matchmaker Auth Token is a client token: it can only ask for matches and is made to ship in
 game pages. Never put your Edgegap API token in the page, the repo or the image.
+
+## Set up with the API
+
+One script creates everything on your Edgegap account through the API, with no dashboard steps:
+the registry, a short-lived push credential, the server image, the app and app version, and a
+free-tier matchmaker. It needs Node.js 22, Docker and your API token.
+
+```bash
+export EDGEGAP_API_TOKEN="token <your API token>"   # Edgegap dashboard > Account > API tokens
+node scripts/edgegap-setup.mjs --origin http://localhost:8080
+```
+
+The script is plain Node.js, so it runs the same on Windows, macOS and Linux. It does, in order:
+
+1. `POST /v3/container-registry`: the registry of your organization (safe to repeat, no body).
+2. `docker build` of `server/Dockerfile`, then `POST /v3/container-registry/short-lived-credentials`,
+   `docker login --password-stdin`, `docker push`, and `DELETE /v3/container-registry/short-lived-credentials/<id>`.
+3. `POST /v1/app` and `POST /v1/app/lantern-drift/version`: port 7777 WS with TLS upgrade, 0.25 vCPU,
+   restart policy never, and the three env vars from step 5.
+4. `POST /v3/managed-services/matchmaking/instances` with `matchmaker/lantern-drift.json` (free tier,
+   `"location": null`), `POST .../<id>/start`, then `GET .../<id>/access` for the URL and Auth Token.
+
+It prints the matchmaker URL and token at the end and writes them nowhere. Put them in the git-ignored
+`client/config.local.js` or in `?mm=<url>&token=<token>` on the page URL. Options: `--app`,
+`--name` (matchmaker instance name, reused when it exists), `--version` (default: UTC `YYYYMMDD-HHMM`),
+`--origin` (extra CORS origin for your page, repeatable), `--image-only`, `--skip-image`, and
+`--delete` (stops and removes the matchmaker instance).
+
+The same calls with curl (`$AUTH` is your `token ...` value):
+
+```bash
+curl -X POST https://api.edgegap.com/v3/container-registry -H "Authorization: $AUTH"
+curl -X POST https://api.edgegap.com/v3/container-registry/short-lived-credentials \
+  -H "Authorization: $AUTH" -H "Content-Type: application/json" -d '{"label":"lantern-drift"}'
+#   -> username + secret: echo "$SECRET" | docker login registry.edgegap.com -u "$USERNAME" --password-stdin
+curl -X POST https://api.edgegap.com/v1/app/lantern-drift/version -H "Authorization: $AUTH" \
+  -H "Content-Type: application/json" -d @version.json   # see scripts/edgegap-setup.mjs for the body
+curl -X POST https://api.edgegap.com/v3/managed-services/matchmaking/instances \
+  -H "Authorization: $AUTH" -H "Content-Type: application/json" \
+  -d '{"name":"lantern-drift","config":{...},"tier":"free","location":null,"service_version":"3.3.3"}'
+curl -X POST https://api.edgegap.com/v3/managed-services/matchmaking/instances/<id>/start -H "Authorization: $AUTH"
+curl https://api.edgegap.com/v3/managed-services/matchmaking/instances/<id>/access -H "Authorization: $AUTH"
+```
+
+Prefer clicking? The same objects exist in the Edgegap dashboard (Container Registry, Applications,
+Matchmakers). The free tier allows 3 matchmakers per organization.
 
 ## Step 1: Ask Astra for a game that can go online
 
@@ -171,17 +219,16 @@ yet, so the camera falls back to the lake centre.
 **Done when:** `npm install && npm run test:local` prints `PASS`, and two tabs on the local page
 (**Local server :7777**) see the same race.
 
-## Step 4: Build the server image with GitHub Actions
+## Step 4: Build the server image
 
-`.github/workflows/server-image.yml` builds the server on every push to `main` (and on demand),
-checks the rules match Astra's file, runs the local match test, and pushes the image to the
-Edgegap Container Registry as `registry.edgegap.com/<registry-project>/lantern-drift:<image-tag>`.
+Two ways, both push to `<registry>/<registry-project>/lantern-drift:<image-tag>`:
 
-One-time setup in the GitHub repo (Settings > Secrets and variables > Actions):
-
-1. Variable `EDGEGAP_REGISTRY_PROJECT` = `<registry-project>`.
-2. Secrets `EDGEGAP_REGISTRY_USERNAME` and `EDGEGAP_REGISTRY_TOKEN` from the Credentials box. Don't
-   click Regenerate Token if other projects already push to that registry.
+- **Locally:** `node scripts/edgegap-setup.mjs --image-only` (see Set up with the API).
+- **GitHub Actions:** `.github/workflows/server-image.yml` builds the server on every push to `main`
+  (and on demand), checks the rules match Astra's file, runs the local match test, asks the Edgegap
+  API for a short-lived push credential, pushes, and deletes the credential. One-time setup in the
+  GitHub repo (Settings > Secrets and variables > Actions): secret `EDGEGAP_API_TOKEN` with the whole
+  value, starting with `token `.
 
 > **Pitfall:** with its default settings, `docker/build-push-action` adds provenance attestations,
 > which wrap the image in a multi-manifest index. Edgegap then fails with "Unable to pull image from
@@ -189,15 +236,16 @@ One-time setup in the GitHub repo (Settings > Secrets and variables > Actions):
 
 **Done when:** the workflow's summary shows `Pushed registry.edgegap.com/...:<image-tag>`.
 
-## Step 5: Create the app version in the Edgegap dashboard
+## Step 5: Create the app version
 
-Applications > Create application (`lantern-drift`), then the version form:
+The setup script does this with `POST /v1/app` and `POST /v1/app/lantern-drift/version`. The settings it
+sends (the same ones the dashboard form takes):
 
 | Setting | Value | Why |
 |---|---|---|
 | Version name | `<image-tag>` | Easy to match builds to versions. |
 | vCPU | 0.25 (512 MB RAM) | Plenty for a 4-boat Node.js race. |
-| Registry | Edgegap (registry.edgegap.com), repository `<registry-project>/lantern-drift`, tag `<image-tag>` | The dashboard fills the pull credentials. |
+| Registry | Edgegap (registry.edgegap.com), image `<registry-project>/lantern-drift`, tag `<image-tag>` | The Edgegap registry needs no pull credentials. |
 | Max duration | 30 minutes | A backstop: the server normally stops itself much earlier. |
 | Restart policy | Never | A crashed match should end, not restart half-played. |
 | Port | 7777, protocol **WS**, name `gameport`, **TLS Upgrade on** | Pages on https can only open `wss://`. Edgegap adds TLS in front, so the server stays plain `ws`. |
@@ -205,7 +253,7 @@ Applications > Create application (`lantern-drift`), then the version form:
 | Env `FIRST_JOIN_TIMEOUT_S` | 60 | Stop if nobody connects. |
 | Env `RESULTS_SECONDS` | 8 | Results screen length before the server stops. |
 
-To ship a new server build later, change the tag on the version and save. Running matches are not
+To ship a new server build later, run the script with a new `--version`, or change the tag on the version. Running matches are not
 affected.
 
 **Done when:** the version shows the port `7777 WS gameport` with TLS Upgrade `true` and the three
@@ -216,8 +264,9 @@ env vars.
 The quickest way online, and enough for playing with friends: start one server and share its
 address.
 
-1. Deployments > Create deployment, pick `lantern-drift` and `<image-tag>`, and place it near the
-   players (or let your coding agent call `edgegap_deploy` through the Edgegap MCP).
+1. Deploy it with the API (or let your coding agent call `edgegap_deploy` through the Edgegap MCP):
+   `POST /v1/deploy` with `{"app_name":"lantern-drift","version_name":"<image-tag>","ip_list":["<a player's public IP>"]}`
+   places it near that player; `GET /v1/status/<request_id>` shows when it is Ready.
 2. When it is Ready, copy the `gameport` address: `wss://<fqdn>:<external port>` is `<server-url>`.
 3. Everyone opens `<page>?server=<server-url>`. The page joins that server straight away. Bots fill
    the empty seats, and the race starts 15 seconds after the first player joins.
@@ -227,16 +276,13 @@ list by itself once the match is over and everyone has left.
 
 ## Step 7: Add the matchmaker (optional)
 
-For a **Find match** button that groups strangers and starts a server for each match:
-
-1. In `matchmaker/lantern-drift.json`, set `application.version` to `<image-tag>` and list every
-   `<page-origin>` in `allowed_cors_origins` (scheme + host + port; the file starts with
-   `http://localhost:8080`).
-2. Matchmakers > Create Matchmaker, upload the file, **Create and Start**. The dashboard may warn
-   that the image "is not cached" or "not valid" when it can't check a private registry: continue,
-   the end-to-end test proves it.
-3. Copy the **API URL** and **Auth Token** into `client/config.js` (or a git-ignored
-   `client/config.local.js` with the same shape, or `?mm=<url>&token=<token>` on the page URL).
+For a **Find match** button that groups strangers and starts a server for each match, the setup
+script creates the matchmaker for you: it reads `matchmaker/lantern-drift.json`, sets
+`application.version` to your image tag, adds every `--origin <page-origin>` to `allowed_cors_origins`
+(scheme + host + port; the file starts with `http://localhost:8080`), creates the instance on the
+free tier, starts it and prints the **URL** and **Auth Token** from `/access`. Copy them into
+`client/config.js` (or a git-ignored `client/config.local.js` with the same shape, or
+`?mm=<url>&token=<token>` on the page URL).
 
 The profile `lantern-drift` matches 2 to 4 players. After 20 seconds in the queue, a lone player gets a
 race on their own and bots fill the other seats, so nobody waits forever.
@@ -267,7 +313,7 @@ players...".
 3. Open the page in two browser windows and click **Find match** in both within 20 seconds. Both
    land in the same match with two bots, on a server near you. `?autoplay=1` on the URL starts
    Find match on page load.
-4. In the dashboard's Deployments list, nothing stays running after the match.
+4. `GET /v1/deployments` (or the dashboard's Deployments list): nothing stays running after the match.
 
 **Done when:** the e2e workflow prints `PASS` and the two windows played one match together.
 
@@ -278,8 +324,9 @@ Nothing here should run non-stop:
 - Each match server stops itself when the match ends (or 15 s after everyone leaves, or 60 s if
   nobody joins; 30 minutes at most). Stop a direct deployment from step 6 yourself if nobody joined
   it.
-- **Stop or delete the matchmaker** when you're done testing. On the free tier it stops by itself
-  about 3 hours after each start; Start or Quick Restart brings it back for the next session.
+- **Stop or delete the matchmaker** when you're done testing: `node scripts/edgegap-setup.mjs --delete`
+  (add `--name` if you changed it). On the free tier it stops by itself about 3 hours after each
+  start; `POST /v3/managed-services/matchmaking/instances/<id>/start` brings it back.
 - If you published the page, players only get "Could not find a match" while the matchmaker is
   off; **Start race** (solo vs bots) keeps working. Unpublish it (Settings > Pages) if you don't want it up.
 - The app version, registry images and GitHub secrets cost nothing while idle.
@@ -291,7 +338,7 @@ Nothing here should run non-stop:
 | `split-artifact: markers not found` | The file lost the marker lines. Ask Astra to put back the exact lines `/* RULES:BEGIN */` and `/* RULES:END */`, typed in backticks (the composer turns them into italics otherwise). |
 | `split-artifact: the rules block uses browser-only or module code` | It names the line. Ask Astra to move that code outside the block (Three.js, drawing, sounds and timers belong to the page). |
 | CI fails at "client/rules.js matches the artifact's rules block" | You saved a new file without running `npm run split`. Run it and commit `client/rules.js`. |
-| Deployment log: "Unable to pull image from registry" | `provenance: false` / `sbom: false` in the build, check the registry secrets, then put the new tag on the version. |
+| Deployment log: "Unable to pull image from registry" | `provenance: false` / `sbom: false` in the build, check the `EDGEGAP_API_TOKEN` secret, then put the new tag on the version. A fresh credential can be refused on the first push: the script's login and push can simply be run again. |
 | Find match fails immediately in the browser | The page's origin is missing from `allowed_cors_origins`, the matchmaker is stopped, or `client/config.js` has the wrong URL or token. |
 | "Server starting, connecting (n/10)" | Normal for a few seconds after a server is assigned. If it never connects, check the port is WS with TLS Upgrade on. |
 | Matched but the page shows nobody else | Both players must queue within 20 seconds of each other, or each gets their own match with bots. |
@@ -301,7 +348,7 @@ Nothing here should run non-stop:
 
 1. Run the step 1 prompt with your own game idea, keeping the architecture part. Play it, then save
    the file as `artifact/<game>.html`.
-2. Copy `tools/`, `server/`, `client/online.js`, `client/net.js`, `client/config.js`, `tests/`,
+2. Copy `tools/`, `scripts/`, `server/`, `client/online.js`, `client/net.js`, `client/config.js`, `tests/`,
    `matchmaker/` and `.github/workflows/` from this repo, run the split with `--page`, then adapt
    `server/game.js` to your rules (mostly the snapshot fields), `playLikeABot()` in
    `tests/headless-player.mjs`, and the online part of `client/index.html`.
@@ -315,9 +362,11 @@ Nothing here should run non-stop:
 - `client/rules.js`: generated from the artifact. Imported by the page and by the server.
 - `client/index.html`: Astra's page with online play added; `client/online.js`, `net.js`, `config.js`: Edgegap JS SDK matchmaking, the WebSocket client, the matchmaker settings.
 - `server/`: room, phases, bots, self-stop (Edgegap templates); `game.js` wraps the rules.
-- `matchmaker/lantern-drift.json`: matchmaker config to upload in the Edgegap dashboard.
+- `matchmaker/lantern-drift.json`: matchmaker config, used by the setup script (or upload it in the Edgegap dashboard).
+- `scripts/edgegap-setup.mjs`: registry, image push, app version and matchmaker through the Edgegap API v3.
 - `tests/`: local match test and matchmaker end-to-end test.
-- `.github/workflows/`: server image build, matchmaker e2e, optional GitHub Pages.
+- `.github/workflows/`: server image build (short-lived registry credential), matchmaker e2e, optional GitHub Pages.
+- `docs/images/card.jpg`: the header picture.
 
 ## Run locally
 
